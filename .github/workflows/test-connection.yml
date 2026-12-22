@@ -1,0 +1,107 @@
+name: BTC Data Engine - Connection Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test-connection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Google Cloud Authentication
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: projects/1094978118307/locations/global/workloadIdentityPools/btc-github-pool/providers/github
+          service_account: btc-data-engine@btc-market-health-monitor.iam.gserviceaccount.com
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install google-auth google-api-python-client
+
+      - name: Test Google Sheets
+        run: |
+          python - <<'PY'
+          import google.auth
+          from googleapiclient.discovery import build
+          from datetime import datetime, timezone
+
+          SHEET_ID = "1bMDCQFl3B2RloHjOzpFcDBq4Pc6AUdpADzl5zdj6prs"
+          TAB = "PYTHON_CONNECTION_TEST"
+
+          credentials, _ = google.auth.default(
+              scopes=[
+                  "https://www.googleapis.com/auth/spreadsheets"
+              ]
+          )
+
+          service = build(
+              "sheets", "v4",
+              credentials=credentials,
+              cache_discovery=False
+          )
+
+          sheets = service.spreadsheets()
+
+          metadata = sheets.get(
+              spreadsheetId=SHEET_ID
+          ).execute()
+
+          print("GOOGLE AUTH: OK")
+          print("SHEETS READ: OK")
+          print("Spreadsheet:", metadata["properties"]["title"])
+
+          tabs = [
+              s["properties"]["title"]
+              for s in metadata["sheets"]
+          ]
+
+          if TAB not in tabs:
+              sheets.batchUpdate(
+                  spreadsheetId=SHEET_ID,
+                  body={
+                      "requests": [
+                          {
+                              "addSheet": {
+                                  "properties": {"title": TAB}
+                              }
+                          }
+                      ]
+                  }
+              ).execute()
+
+          values = [
+              ["Timestamp UTC", "Status", "Engine"],
+              [
+                  datetime.now(timezone.utc).isoformat(),
+                  "CONNECTION_OK",
+                  "BTC Python Data Engine 4.0"
+              ]
+          ]
+
+          sheets.values().update(
+              spreadsheetId=SHEET_ID,
+              range=f"{TAB}!A1:C2",
+              valueInputOption="RAW",
+              body={"values": values}
+          ).execute()
+
+          result = sheets.values().get(
+              spreadsheetId=SHEET_ID,
+              range=f"{TAB}!A1:C2"
+          ).execute()
+
+          assert result.get("values") == values
+
+          print("SHEETS WRITE: OK")
+          print("READ BACK VALIDATION: OK")
+          print("BTC DATA ENGINE CONNECTION: SUCCESS")
+          PY
