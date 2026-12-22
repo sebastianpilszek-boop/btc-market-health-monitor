@@ -36,3 +36,35 @@ class Tests(unittest.TestCase):
         with patch('engine.requests.get',return_value=r):
             self.assertEqual(bybit_volume('SPOT','2026-01-01',D(6),D(4))[0],'CANDIDATE_VOLUME_MATCH')
             self.assertEqual(bybit_volume('SPOT','2026-01-01',D(6),D(5))[0],'CANDIDATE_VOLUME_MISMATCH')
+    def test_batch_checkpoint(self):
+        from unittest.mock import Mock
+        api=Mock(); api.get.return_value.execute.return_value={'sheets':[{'properties':{'title':n}} for n in NAMES]}
+        api.values.return_value.batchGet.return_value.execute.return_value={'valueRanges':[{'values':[]} for n in NAMES]}
+        store=SheetsStore(api);store.load();store.save({'PY_FLOW_1D':(HEADER,[]),'PY_FLOW_AUDIT':(AUDIT_HEADER,[])})
+        self.assertEqual(api.values.return_value.batchGet.call_count,1)
+        self.assertEqual(api.values.return_value.batchUpdate.call_count,1)
+        self.assertEqual(len(api.values.return_value.batchUpdate.call_args.kwargs['body']['data']),2)
+        self.assertEqual(store.cache['PY_FLOW_1D'],[HEADER])
+    def test_retry_429(self):
+        from unittest.mock import Mock,patch
+        class Error(Exception):pass
+        e=Error();e.resp=Mock(status=429);e.resp.get.return_value='2'
+        req=Mock();req.execute.side_effect=[e,{'ok':True}]
+        with patch('engine.time.sleep') as sleep:
+            self.assertEqual(SheetsStore(None).execute(lambda:req),{'ok':True});sleep.assert_called_once()
+    def test_failed_checkpoint(self):
+        from unittest.mock import Mock
+        api=Mock();store=SheetsStore(api);store.cache={'PY_FLOW_1D':[]}
+        api.values.return_value.batchUpdate.return_value.execute.side_effect=ValueError('failed')
+        with self.assertRaises(ValueError):store.save({'PY_FLOW_1D':(HEADER,[])})
+        self.assertEqual(store.cache['PY_FLOW_1D'],[])
+    def test_bybit_403_circuit(self):
+        from unittest.mock import Mock,patch
+        import engine
+        response=Mock(status_code=403);err=requests.HTTPError('403',response=response)
+        with patch('engine.BYBIT_BLOCK_UNTIL',0),patch('engine.requests.get',side_effect=err) as get:
+            for _ in range(2):self.assertEqual(bybit_volume('SPOT','2026-01-01',D(1),D(1))[0],'CANDIDATE_24H_LOCAL_HASH')
+            self.assertEqual(get.call_count,1)
+    def test_resume(self):
+        dates=['2026-01-03','2026-01-02','2026-01-01'];idx={(dates[0],'Binance','SPOT'):True}
+        self.assertEqual(select_days(dates,idx,'Binance','SPOT',30,set()),dates[1:])
